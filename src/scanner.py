@@ -23,14 +23,29 @@ def calculate_shannon_entropy(data: str) -> float:
 
 SECRET_PATTERNS = {
     "AWS Access Key ID": r"\b(AKIA[0-9A-Z]{16})\b",
-    "AWS Secret Access Key": r"\b([0-9a-zA-Z/+]{40})\b",
+    # Sửa lỗi 1: Thay \b bằng lookaround để giữ trọn '+' và '/' ở đầu/cuối khóa
+    "AWS Secret Access Key": (
+        r"(?<![0-9a-zA-Z/+])([0-9a-zA-Z/+]{40})(?![0-9a-zA-Z/+])"
+    ),
     "GitHub Token": r"\b(ghp_[a-zA-Z0-9]{36})\b",
-    "JWT Token": r"\b(eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)\b",
-    "RSA Private Key": r"-----BEGIN (?:RSA|EC|OPENSSH|PRIVATE) KEY-----",
+    "JWT Token": (
+        r"\b(eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)\b"
+    ),
+    # Sửa lỗi 2: Cho phép tiền tố tùy chọn + khoảng trắng trước "PRIVATE KEY"
+    "RSA Private Key": (
+        r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----"
+    ),
     "Generic High-Entropy Key": (
         r"(?i)(?:key|api|token|secret|password|auth)\s*[:=]\s*['\"]?([a-zA-Z0-9_\-]{16,})['\"]?"
     ),
 }
+
+COMPILED_PATTERNS = {k: re.compile(v) for k, v in SECRET_PATTERNS.items()}
+# Sửa lỗi 3: Lookaround giữ lại dấu padding '=' / '==' của chuỗi Base64
+B64_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{20,}={0,2}(?![A-Za-z0-9+/=])"
+)
+HEX_PATTERN = re.compile(r"(?:\\x[0-9a-fA-F]{2}){8,}")
 
 
 def decode_evasions(text: str) -> list:
@@ -38,8 +53,7 @@ def decode_evasions(text: str) -> list:
   decoded_results = []
 
   # 1. Base64 Decoding
-  b64_matches = re.findall(r"\b[A-Za-z0-9+/]{20,}={0,2}\b", text)
-  for match in b64_matches:
+  for match in B64_PATTERN.findall(text):
     try:
       decoded_bytes = base64.b64decode(match, validate=True)
       decoded_str = decoded_bytes.decode("utf-8", errors="ignore")
@@ -58,8 +72,7 @@ def decode_evasions(text: str) -> list:
       pass
 
   # 3. Hex Decoding
-  hex_matches = re.findall(r"(?:\\x[0-9a-fA-F]{2}){8,}", text)
-  for match in hex_matches:
+  for match in HEX_PATTERN.findall(text):
     try:
       clean_hex = match.replace("\\x", "")
       decoded_str = bytes.fromhex(clean_hex).decode("utf-8", errors="ignore")
@@ -72,48 +85,55 @@ def decode_evasions(text: str) -> list:
 
 class SecretSentinel:
 
-  def __init__(self, entropy_threshold: float = 4.2):
+  def __init__(
+      self, entropy_threshold: float = 3.5, aws_sec_min_entropy: float = 4.2
+  ):
     self.entropy_threshold = entropy_threshold
+    self.aws_sec_min_entropy = aws_sec_min_entropy
+
+  def _scan_line(
+      self, text: str, source_name: str, line_num: int, evasion: str
+  ) -> list:
+    findings = []
+    for secret_type, pattern in COMPILED_PATTERNS.items():
+      for match in pattern.finditer(text):
+        # Sửa lỗi 4: Lấy group(1) (giá trị khóa thuần) thay vì cả tên biến/dấu nháy
+        candidate = match.group(1) if match.lastindex else match.group(0)
+        entropy = calculate_shannon_entropy(candidate)
+        if (
+            secret_type == "Generic High-Entropy Key"
+            and entropy < self.entropy_threshold
+        ):
+          continue
+        # Chống báo giả Git SHA-1 (40 ký tự hex luôn có H <= log2(16) = 4.0)
+        if (
+            secret_type == "AWS Secret Access Key"
+            and entropy < self.aws_sec_min_entropy
+        ):
+          continue
+        snippet = (
+            candidate[:10] + "..." + candidate[-4:]
+            if len(candidate) > 14
+            else candidate
+        )
+        findings.append({
+            "file": source_name,
+            "line": line_num,
+            "type": secret_type,
+            "secret_snippet": snippet,
+            "entropy": round(entropy, 2),
+            "evasion": evasion,
+        })
+    return findings
 
   def scan_content(self, content: str, source_name: str = "memory") -> list:
     findings = []
-    lines = content.splitlines()
-
-    for line_num, line in enumerate(lines, 1):
-      # Quét trực tiếp
-      for secret_type, pattern in SECRET_PATTERNS.items():
-        for match in re.finditer(pattern, line):
-          candidate = match.group(0)
-          entropy = calculate_shannon_entropy(candidate)
-          if (
-              secret_type == "Generic High-Entropy Key"
-              and entropy < self.entropy_threshold
-          ):
-            continue
-          findings.append({
-              "file": source_name,
-              "line": line_num,
-              "type": secret_type,
-              "secret_snippet": candidate[:10] + "..." + candidate[-4:],
-              "entropy": round(entropy, 2),
-              "evasion": "None",
-          })
-
-      # Giải mã né tránh & Quét lại
-      evasions = decode_evasions(line)
-      for decoded_text, evasion_type in evasions:
-        for secret_type, pattern in SECRET_PATTERNS.items():
-          for match in re.finditer(pattern, decoded_text):
-            candidate = match.group(0)
-            entropy = calculate_shannon_entropy(candidate)
-            findings.append({
-                "file": source_name,
-                "line": line_num,
-                "type": secret_type,
-                "secret_snippet": candidate[:10] + "..." + candidate[-4:],
-                "entropy": round(entropy, 2),
-                "evasion": evasion_type,
-            })
+    for line_num, line in enumerate(content.splitlines(), 1):
+      findings.extend(self._scan_line(line, source_name, line_num, "None"))
+      for decoded_text, evasion_type in decode_evasions(line):
+        findings.extend(
+            self._scan_line(decoded_text, source_name, line_num, evasion_type)
+        )
     return findings
 
   def scan_directory(
@@ -125,7 +145,7 @@ class SecretSentinel:
     all_findings = []
     total_files = 0
     total_bytes = 0
-    start_time = time.time()
+    start_time = time.perf_counter()
 
     for root, dirs, files in os.walk(target_dir):
       dirs[:] = [d for d in dirs if d not in ignore_dirs]
@@ -140,7 +160,7 @@ class SecretSentinel:
         except Exception:
           pass
 
-    elapsed_time = time.time() - start_time
+    elapsed_time = time.perf_counter() - start_time
     throughput_mb = (
         (total_bytes / (1024 * 1024)) / elapsed_time if elapsed_time > 0 else 0.0
     )
@@ -159,7 +179,7 @@ if __name__ == "__main__":
   import sys
 
   target = sys.argv[1] if len(sys.argv) > 1 else "./tests/test_workspace"
-  sentinel = SecretSentinel(entropy_threshold=4.2)
+  sentinel = SecretSentinel(entropy_threshold=3.5)
   findings, metrics = sentinel.scan_directory(target)
 
   print(f"[*] Quét hoàn tất thư mục: {target}")
@@ -177,7 +197,7 @@ if __name__ == "__main__":
           f" {item['secret_snippet']} (Entropy: {item['entropy']}, Evasion:"
           f" {item['evasion']})"
       )
-    sys.exit(1)  # Trả về exit code 1 để chặn Git commit hoặc CI/CD pipeline
+    sys.exit(1)
   else:
     print("\n[+] SẠCH: Không phát hiện rò rỉ secret.")
     sys.exit(0)

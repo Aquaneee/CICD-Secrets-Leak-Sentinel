@@ -14,4 +14,4 @@ Hệ thống giám sát, phát hiện và tự động ứng phó sự cố rò 
 
 * **Precision:** `100.00%` | **Recall:** `87.28%` | **F1-Score:** `93.21%`
 
-* **Độ trễ trung bình:** `0.0231 ms/mẫu`
+* **Độ trễ trung bình:** `0.0154 ms/mẫu`

@@ -7,35 +7,32 @@ class AutoRemediationEngine:
   def __init__(self, dry_run: bool = True):
     self.dry_run = dry_run
 
+  @staticmethod
+  def _with_latency(delay_s: float, payload: dict) -> dict:
+    start = time.perf_counter()
+    time.sleep(delay_s)
+    payload["latency_ms"] = round((time.perf_counter() - start) * 1000, 2)
+    return payload
+
   def revoke_secret(self, secret_type: str, snippet: str) -> dict:
     """Gọi API nhà cung cấp (AWS IAM / GitHub) để vô hiệu hóa khóa bị lộ."""
-    start = time.time()
     # Mô phỏng độ trễ gọi REST API thực tế (120ms - 200ms)
-    time.sleep(0.15)
-
-    action_log = {
+    return self._with_latency(0.15, {
         "secret_type": secret_type,
         "snippet": snippet,
         "status": "REVOKED (Simulated)" if self.dry_run else "REVOKED",
-        "latency_ms": round((time.time() - start) * 1000, 2),
-    }
-    return action_log
+    })
 
   def create_autopatch_pr(
       self, package_name: str, current_ver: str, safe_ver: str, cve_id: str
   ) -> dict:
     """Tạo Pull Request tự động nâng cấp thư viện dính lỗ hổng CVE từ OSV."""
-    start = time.time()
     # Mô phỏng gọi GitHub REST API tạo branch, commit và mở PR
-    time.sleep(0.45)
-
-    pr_info = {
+    return self._with_latency(0.45, {
         "title": f"[Sentinel Auto-Patch] Bump {package_name} to {safe_ver}",
         "cve": cve_id,
         "diff": f"- {package_name}=={current_ver}\n+ {package_name}=={safe_ver}",
-        "latency_ms": round((time.time() - start) * 1000, 2),
-    }
-    return pr_info
+    })
 
 
 if __name__ == "__main__":
