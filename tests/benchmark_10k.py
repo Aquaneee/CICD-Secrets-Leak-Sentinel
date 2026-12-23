@@ -3,29 +3,47 @@ import os
 import random
 import sys
 import time
-import matplotlib.pyplot as plt
+
 import pandas as pd
 
 # Import scanner từ thư mục src
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if ROOT not in sys.path:
+  sys.path.insert(0, ROOT)
 from src.scanner import SecretSentinel
 
+_AWS_ID_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_AWS_SEC_CHARS = (
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/+"
+)
+_ALNUM = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+_LOWER = "abcdefghijklmnopqrstuvwxyz"
+_CLEAN_TEMPLATES = (
+    (
+        "function calculateTotal(items) { return items.reduce((a, b) => a +"
+        " b, 0); }"
+    ),
+    "import os, sys, math, time, json",
+    "SELECT * FROM users WHERE status = 'active' AND age > 18;",
+    "const MAX_RETRY_COUNT = 5;",
+    "logger.info('User successfully logged in')",
+)
 
-def generate_random_string(
-    length: int,
-    chars: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
-) -> str:
-  return "".join(random.choice(chars) for _ in range(length))
+
+def generate_random_string(length: int, chars: str = _ALNUM) -> str:
+  choice = random.choice
+  return "".join(choice(chars) for _ in range(length))
 
 
 def create_dataset(num_samples: int = 10000, seed: int = 42) -> list:
   random.seed(seed)
+  choice = random.choice
   dataset = []
   half = num_samples // 2
 
   # Sinh mẫu chứa Secret (Positive)
   for _ in range(half):
-    kind = random.choice([
+    kind = choice((
         "aws_id",
         "aws_sec",
         "gh_token",
@@ -34,16 +52,16 @@ def create_dataset(num_samples: int = 10000, seed: int = 42) -> list:
         "generic_key",
         "base64_aws",
         "unicode_gh",
-    ])
+    ))
     if kind == "aws_id":
       line = (
           "AWS_KEY ="
-          f" 'AKIA{generate_random_string(16, '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ')}'"
+          f" 'AKIA{generate_random_string(16, _AWS_ID_CHARS)}'"
       )
     elif kind == "aws_sec":
       line = (
           "aws_secret_access_key ="
-          f" '{generate_random_string(40, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/+')}'"
+          f" '{generate_random_string(40, _AWS_SEC_CHARS)}'"
       )
     elif kind == "gh_token":
       line = f'export GITHUB_TOKEN="ghp_{generate_random_string(36)}"'
@@ -57,32 +75,19 @@ def create_dataset(num_samples: int = 10000, seed: int = 42) -> list:
     elif kind == "generic_key":
       line = f"api_secret_key = '{generate_random_string(32)}'"
     elif kind == "base64_aws":
-      raw = (
-          "AKIA"
-          + generate_random_string(16, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-      )
+      raw = "AKIA" + generate_random_string(16, _AWS_ID_CHARS)
       line = f"# Secret: {base64.b64encode(raw.encode()).decode()}"
-    elif kind == "unicode_gh":
+    else:
       token = "ghp_" + generate_random_string(36)
       escaped = "".join(f"\\u{ord(c):04x}" for c in token)
       line = f"const token = '{escaped}';"
     dataset.append({"content": line, "has_secret": True})
 
   # Sinh mẫu mã nguồn sạch (Negative)
-  clean_templates = [
-      (
-          "function calculateTotal(items) { return items.reduce((a, b) => a +"
-          " b, 0); }"
-      ),
-      "import os, sys, math, time, json",
-      "SELECT * FROM users WHERE status = 'active' AND age > 18;",
-      "const MAX_RETRY_COUNT = 5;",
-      "logger.info('User successfully logged in')",
-  ]
   for _ in range(half):
-    noise = generate_random_string(8, "abcdefghijklmnopqrstuvwxyz")
+    noise = generate_random_string(8, _LOWER)
     dataset.append({
-        "content": f"// {noise}\n{random.choice(clean_templates)}",
+        "content": f"// {noise}\n{choice(_CLEAN_TEMPLATES)}",
         "has_secret": False,
     })
 
@@ -91,15 +96,17 @@ def create_dataset(num_samples: int = 10000, seed: int = 42) -> list:
 
 
 if __name__ == "__main__":
-  os.makedirs("../results", exist_ok=True)
+  results_dir = os.path.join(ROOT, "results")
+  os.makedirs(results_dir, exist_ok=True)
   dataset = create_dataset(10000)
   scanner = SecretSentinel(entropy_threshold=3.5)
+  scan_content = scanner.scan_content
 
   tp = fp = tn = fn = 0
-  start_time = time.time()
+  start_time = time.perf_counter()
 
   for item in dataset:
-    detected = len(scanner.scan_content(item["content"])) > 0
+    detected = bool(scan_content(item["content"]))
     actual = item["has_secret"]
     if detected and actual:
       tp += 1
@@ -107,10 +114,10 @@ if __name__ == "__main__":
       fp += 1
     elif not detected and not actual:
       tn += 1
-    elif not detected and actual:
+    else:
       fn += 1
 
-  elapsed = time.time() - start_time
+  elapsed = time.perf_counter() - start_time
   precision = (tp / (tp + fp)) * 100 if (tp + fp) > 0 else 0
   recall = (tp / (tp + fn)) * 100 if (tp + fn) > 0 else 0
   f1 = (
@@ -134,5 +141,5 @@ if __name__ == "__main__":
       "Total_Time (s)": round(elapsed, 4),
       "Avg_Latency (ms)": round((elapsed / len(dataset)) * 1000, 4),
   }])
-  df_res.to_csv("../results/benchmark_10k_summary.csv", index=False)
+  df_res.to_csv(os.path.join(results_dir, "benchmark_10k_summary.csv"), index=False)
   print(df_res.to_string(index=False))
