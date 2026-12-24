@@ -7,8 +7,8 @@ plt.rcParams["figure.dpi"] = 150
 
 
 def plot_benchmark_latency_comparison():
-  """Hình 1: So sánh độ trễ và thông lượng từ CSV cũ vs ảnh CSV mới."""
-  labels = ["Bản cũ\n(benchmark_10k.py)", "Bản tối ưu\n(Ảnh CSV mới)"]
+  """Hình 1: So sánh độ trễ và thông lượng trước và sau tối ưu."""
+  labels = ["Bản cũ\n(Trước tối ưu)", "Bản tối ưu\n(Sau tối ưu)"]
   total_times = [0.2310, 0.1476]
   latencies = [0.0231, 0.0148]
   throughputs = [10000 / t for t in total_times]
@@ -176,7 +176,7 @@ def plot_threshold_sensitivity():
       x - width / 2,
       t35,
       width,
-      label="θ = 3.5 (Ảnh CSV mới)",
+      label="θ = 3.5 (benchmark_10k.py)",
       color="#1f77b4",
       edgecolor="black",
       linewidth=0.5,
@@ -254,7 +254,7 @@ def plot_threshold_sensitivity():
 def plot_patch_verification():
   """Hình 4: Kiểm chứng bản vá 3 lỗi regex đề xuất trong bộ nhớ."""
   configs = [
-      "Chưa vá\nθ=3.5, g(0)\n(Ảnh CSV)",
+      "Chưa vá\nθ=3.5, g(0)",
       "Chưa vá\nθ=4.2, g(0)",
       "Đã vá regex\nθ=3.5, g(1)",
       "Đã vá regex\nθ=4.2, g(1)",
